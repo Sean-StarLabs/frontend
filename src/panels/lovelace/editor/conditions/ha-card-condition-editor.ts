@@ -352,11 +352,13 @@ export class HaCardConditionEditor extends LitElement {
               : nothing
           }
           <h3 slot="header">
-            ${description ||
-            this.hass.localize(
-              `ui.panel.lovelace.editor.condition-editor.condition.${condition.condition}.label`
-            ) ||
-            condition.condition}
+            ${
+              description ||
+              this.hass.localize(
+                `ui.panel.lovelace.editor.condition-editor.condition.${condition.condition}.label`
+              ) ||
+              condition.condition
+            }
           </h3>
           <ha-automation-row-event-chip
             .show=${this._testingResult !== undefined}
