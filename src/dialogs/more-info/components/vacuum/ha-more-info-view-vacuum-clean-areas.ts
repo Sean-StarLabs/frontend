@@ -1,13 +1,21 @@
 import { mdiCogOutline, mdiTextureBox } from "@mdi/js";
 import type { CSSResultGroup } from "lit";
 import { css, html, LitElement, nothing } from "lit";
+import { keyed } from "lit/directives/keyed";
 import { customElement, property, state } from "lit/decorators";
 import {
   getAreasFloorHierarchy,
   type AreasFloorHierarchy,
 } from "../../../../common/areas/areas-floor-hierarchy";
+import type { HASSDomCurrentTargetEvent } from "../../../../common/dom/fire_event";
+import type { HaButton } from "../../../../components/ha-button";
+import {
+  setRoomSettings,
+  type RoomSettingValue,
+} from "../../../../data/vacuum/room-settings";
 import { fireEvent } from "../../../../common/dom/fire_event";
 import { computeAreaName } from "../../../../common/entity/compute_area_name";
+import { supportsFeature } from "../../../../common/entity/supports-feature";
 import { computeFloorName } from "../../../../common/entity/compute_floor_name";
 
 import "../../../../components/ha-alert";
@@ -21,6 +29,8 @@ import {
   getExtendedEntityRegistryEntry,
   type ExtEntityRegistryEntry,
 } from "../../../../data/entity/entity_registry";
+import { VacuumEntityFeature } from "../../../../data/vacuum";
+import "./ha-vacuum-room-settings";
 import type { HomeAssistant } from "../../../../types";
 import { showVacuumSegmentMappingView } from "./show-view-vacuum-segment-mapping";
 
@@ -45,6 +55,14 @@ export class HaMoreInfoViewVacuumCleanAreas extends LitElement {
 
   @state() private _submitting = false;
 
+  @state() private _settingsAreaId?: string;
+
+  @state() private _savingRoomSettings = false;
+
+  private _registryEntryId?: string;
+
+  private _areaMapping: Record<string, string[]> = {};
+
   protected firstUpdated() {
     this._loadAreas();
   }
@@ -62,6 +80,8 @@ export class HaMoreInfoViewVacuumCleanAreas extends LitElement {
         );
 
       const areaMapping = entry?.options?.vacuum?.area_mapping || {};
+      this._registryEntryId = entry.id;
+      this._areaMapping = areaMapping;
       const mappedAreaIds = new Set(Object.keys(areaMapping));
       const mappedAreas = Object.values(this.hass.areas).filter((area) =>
         mappedAreaIds.has(area.area_id)
@@ -89,8 +109,49 @@ export class HaMoreInfoViewVacuumCleanAreas extends LitElement {
     }
   }
 
+  private _toggleRoomSettings(event: HASSDomCurrentTargetEvent<HaButton>) {
+    const areaId = event.currentTarget.dataset.areaId;
+    this._settingsAreaId = this._settingsAreaId === areaId ? undefined : areaId;
+  }
+
+  private _reloadAreas = () => {
+    this._settingsAreaId = undefined;
+    this._selectedAreaIds = [];
+    this._loadAreas();
+  };
+
+  private _saveSettings = async (
+    segmentId: string,
+    revision: string,
+    settings: Record<string, RoomSettingValue>
+  ) => {
+    if (this._submitting || this._savingRoomSettings) {
+      throw Error("Vacuum action in progress");
+    }
+    this._savingRoomSettings = true;
+    try {
+      return await setRoomSettings(
+        this.hass.callWS,
+        this.params.entityId,
+        this._registryEntryId!,
+        this._settingsAreaId!,
+        segmentId,
+        revision,
+        settings
+      );
+    } finally {
+      this._savingRoomSettings = false;
+    }
+  };
+
   private async _startCleaning() {
-    if (!this.params.entityId || this._selectedAreaIds.length === 0) return;
+    if (
+      !this.params.entityId ||
+      this._selectedAreaIds.length === 0 ||
+      this._savingRoomSettings
+    ) {
+      return;
+    }
     this._submitting = true;
 
     try {
@@ -162,25 +223,50 @@ export class HaMoreInfoViewVacuumCleanAreas extends LitElement {
     const selectionIndex = this._selectedAreaIds.indexOf(areaId);
     const isSelected = selectionIndex >= 0;
 
+    const segments = this._areaMapping[areaId];
+    const vacuum = this.hass.states[this.params.entityId];
+    const canEdit =
+      this.hass.user?.is_admin &&
+      vacuum &&
+      supportsFeature(vacuum, VacuumEntityFeature.ROOM_SETTINGS) &&
+      Array.isArray(segments) &&
+      segments.length &&
+      this._registryEntryId;
+
     return html`
-      <div
-        class="area-card ${isSelected ? "selected" : ""}"
-        data-area-id=${areaId}
-        @click=${this._toggleArea}
-      >
+      <div>
+        <div
+          class="area-card ${isSelected ? "selected" : ""}"
+          data-area-id=${areaId}
+          @click=${this._toggleArea}
+        >
+          ${
+            isSelected
+              ? html`<span class="badge">${selectionIndex + 1}</span>`
+              : nothing
+          }
+          <div class="area-icon">
+            ${
+              area.icon
+                ? html`<ha-icon .icon=${area.icon}></ha-icon>`
+                : html`<ha-svg-icon .path=${mdiTextureBox}></ha-svg-icon>`
+            }
+          </div>
+          <div class="area-name">${computeAreaName(area)}</div>
+        </div>
         ${
-          isSelected
-            ? html`<span class="badge">${selectionIndex + 1}</span>`
+          canEdit
+            ? html`<ha-button
+                appearance="plain"
+                size="s"
+                aria-expanded=${this._settingsAreaId === areaId}
+                aria-label=${`${this.hass.localize("ui.dialogs.more_info_control.vacuum.room_settings.title")} · ${computeAreaName(area)}`}
+                data-area-id=${areaId}
+                @click=${this._toggleRoomSettings}
+                >${this.hass.localize("ui.dialogs.more_info_control.vacuum.room_settings.title")}</ha-button
+              >`
             : nothing
         }
-        <div class="area-icon">
-          ${
-            area.icon
-              ? html`<ha-icon .icon=${area.icon}></ha-icon>`
-              : html`<ha-svg-icon .path=${mdiTextureBox}></ha-svg-icon>`
-          }
-        </div>
-        <div class="area-name">${computeAreaName(area)}</div>
       </div>
     `;
   }
@@ -252,6 +338,23 @@ export class HaMoreInfoViewVacuumCleanAreas extends LitElement {
         ${sections.map((section) =>
           this._renderSection(section, showFloorLabels)
         )}
+        ${
+          this._settingsAreaId &&
+          this._registryEntryId &&
+          this.hass.user?.is_admin
+            ? keyed(
+                this._settingsAreaId,
+                html`<ha-vacuum-room-settings
+                  .entityId=${this.params.entityId}
+                  .registryEntryId=${this._registryEntryId}
+                  .saveSettings=${this._saveSettings}
+                  .reloadAreas=${this._reloadAreas}
+                  .disabled=${this._submitting || this._savingRoomSettings}
+                  .segmentIds=${this._areaMapping[this._settingsAreaId]}
+                ></ha-vacuum-room-settings>`
+              )
+            : nothing
+        }
         <p class="hint">
           ${this.hass.localize(
             "ui.dialogs.more_info_control.vacuum.clean_areas_order_hint"
@@ -262,7 +365,7 @@ export class HaMoreInfoViewVacuumCleanAreas extends LitElement {
       <div class="footer">
         <ha-button
           @click=${this._startCleaning}
-          .disabled=${this._selectedAreaIds.length === 0 || this._submitting}
+          .disabled=${this._selectedAreaIds.length === 0 || this._submitting || this._savingRoomSettings}
         >
           ${this.hass.localize(
             "ui.dialogs.more_info_control.vacuum.start_cleaning_areas"
