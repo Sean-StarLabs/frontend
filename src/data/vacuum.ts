@@ -30,6 +30,7 @@ export enum VacuumEntityFeature {
   STATE = 4096,
   START = 8192,
   CLEAN_AREA = 16384,
+  ROOM_SETTINGS = 32768,
 }
 
 interface VacuumEntityAttributes extends HassEntityAttributeBase {
