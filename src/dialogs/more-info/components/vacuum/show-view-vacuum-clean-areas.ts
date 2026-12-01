@@ -10,12 +10,17 @@ export const loadVacuumCleanAreasHeaderAction = () =>
 export const showVacuumCleanAreasView = (
   element: HTMLElement,
   localize: LocalizeFunc,
-  entityId: string
+  entityId: string,
+  supportsCleanArea: boolean
 ): void => {
   fireEvent(element, "show-child-view", {
     viewTag: "ha-more-info-view-vacuum-clean-areas",
     viewImport: loadVacuumCleanAreasView,
-    viewTitle: localize("ui.dialogs.more_info_control.vacuum.clean_areas"),
+    viewTitle: localize(
+      supportsCleanArea
+        ? "ui.dialogs.more_info_control.vacuum.clean_areas"
+        : "ui.dialogs.more_info_control.vacuum.room_settings.settings"
+    ),
     viewParams: { entityId },
     viewHeaderTag: "ha-more-info-view-vacuum-clean-areas-header-action",
     viewHeaderImport: loadVacuumCleanAreasHeaderAction,

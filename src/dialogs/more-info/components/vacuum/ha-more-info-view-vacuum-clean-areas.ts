@@ -1,7 +1,7 @@
 import { mdiCogOutline, mdiTextureBox } from "@mdi/js";
 import type { CSSResultGroup } from "lit";
 import { css, html, LitElement, nothing } from "lit";
-import { customElement, property, state } from "lit/decorators";
+import { customElement, property, query, state } from "lit/decorators";
 import {
   getAreasFloorHierarchy,
   type AreasFloorHierarchy,
@@ -21,6 +21,13 @@ import {
   getExtendedEntityRegistryEntry,
   type ExtEntityRegistryEntry,
 } from "../../../../data/entity/entity_registry";
+import {
+  isSavingRoomSettings,
+  observeRoomSettingsWrites,
+} from "../../../../data/vacuum/room-settings";
+import { VacuumEntityFeature } from "../../../../data/vacuum";
+import { supportsFeature } from "../../../../common/entity/supports-feature";
+import "./ha-vacuum-room-settings";
 import type { HomeAssistant } from "../../../../types";
 import { showVacuumSegmentMappingView } from "./show-view-vacuum-segment-mapping";
 
@@ -37,6 +44,30 @@ export class HaMoreInfoViewVacuumCleanAreas extends LitElement {
 
   @state() private _mappedHierarchy?: AreasFloorHierarchy;
 
+  @state() private _areaMapping: Record<string, string[]> = {};
+
+  @state() private _editingArea?: string;
+
+  @query("ha-vacuum-room-settings") private _roomSettings?: HTMLElement;
+
+  private _unobserveRoomSettings?: () => void;
+
+  private get _savingRoomSettings() {
+    return isSavingRoomSettings(this.params.entityId);
+  }
+
+  public connectedCallback() {
+    super.connectedCallback();
+    this._unobserveRoomSettings = observeRoomSettingsWrites(() =>
+      this.requestUpdate()
+    );
+  }
+
+  public disconnectedCallback() {
+    this._unobserveRoomSettings?.();
+    super.disconnectedCallback();
+  }
+
   @state() private _selectedAreaIds: string[] = [];
 
   @state() private _loading = true;
@@ -49,9 +80,14 @@ export class HaMoreInfoViewVacuumCleanAreas extends LitElement {
     this._loadAreas();
   }
 
-  private async _loadAreas() {
+  private _reloadMapping = async () => {
+    await this._loadAreas(true);
+    await this.updateComplete;
+  };
+
+  private async _loadAreas(reload = false) {
     if (!this.params.entityId) return;
-    this._loading = true;
+    if (!reload) this._loading = true;
     this._error = undefined;
 
     try {
@@ -62,6 +98,13 @@ export class HaMoreInfoViewVacuumCleanAreas extends LitElement {
         );
 
       const areaMapping = entry?.options?.vacuum?.area_mapping || {};
+      this._areaMapping = areaMapping;
+      this._selectedAreaIds = this._selectedAreaIds.filter(
+        (id) => id in areaMapping
+      );
+      if (this._editingArea && !(this._editingArea in areaMapping)) {
+        this._editingArea = undefined;
+      }
       const mappedAreaIds = new Set(Object.keys(areaMapping));
       const mappedAreas = Object.values(this.hass.areas).filter((area) =>
         mappedAreaIds.has(area.area_id)
@@ -71,6 +114,7 @@ export class HaMoreInfoViewVacuumCleanAreas extends LitElement {
         mappedAreas
       );
     } catch (err: any) {
+      if (reload) throw err;
       this._error = err.message || "Failed to load areas";
     } finally {
       this._loading = false;
@@ -89,8 +133,19 @@ export class HaMoreInfoViewVacuumCleanAreas extends LitElement {
     }
   }
 
+  private get _supportsAreaCleaning() {
+    const entity = this.hass.states[this.params.entityId];
+    return !!entity && supportsFeature(entity, VacuumEntityFeature.CLEAN_AREA);
+  }
+
   private async _startCleaning() {
-    if (!this.params.entityId || this._selectedAreaIds.length === 0) return;
+    if (
+      !this._supportsAreaCleaning ||
+      this._savingRoomSettings ||
+      this._selectedAreaIds.length === 0
+    ) {
+      return;
+    }
     this._submitting = true;
 
     try {
@@ -155,6 +210,15 @@ export class HaMoreInfoViewVacuumCleanAreas extends LitElement {
     `;
   }
 
+  private async _editArea(ev: Event) {
+    const { areaId } = (ev.currentTarget as HTMLElement).dataset;
+    this._editingArea = areaId === this._editingArea ? undefined : areaId;
+    if (this._editingArea) {
+      await this.updateComplete;
+      this._roomSettings?.focus();
+    }
+  }
+
   private _renderAreaCard(areaId: string) {
     const area: AreaRegistryEntry | undefined = this.hass.areas[areaId];
     if (!area) return nothing;
@@ -162,11 +226,11 @@ export class HaMoreInfoViewVacuumCleanAreas extends LitElement {
     const selectionIndex = this._selectedAreaIds.indexOf(areaId);
     const isSelected = selectionIndex >= 0;
 
-    return html`
+    const card = html`
       <div
-        class="area-card ${isSelected ? "selected" : ""}"
+        class="area-card ${this._supportsAreaCleaning ? "selectable" : ""} ${isSelected ? "selected" : ""}"
         data-area-id=${areaId}
-        @click=${this._toggleArea}
+        @click=${this._supportsAreaCleaning ? this._toggleArea : nothing}
       >
         ${
           isSelected
@@ -183,6 +247,27 @@ export class HaMoreInfoViewVacuumCleanAreas extends LitElement {
         <div class="area-name">${computeAreaName(area)}</div>
       </div>
     `;
+    const entity = this.hass.states[this.params.entityId];
+    if (
+      !entity ||
+      !this.hass.user?.is_admin ||
+      !supportsFeature(entity, VacuumEntityFeature.ROOM_SETTINGS)
+    ) {
+      return card;
+    }
+    return html`<div class="area-settings">
+      ${card}
+      <ha-button
+        appearance="plain"
+        .disabled=${this._savingRoomSettings}
+        .ariaLabel=${this.hass.localize("ui.dialogs.more_info_control.vacuum.room_settings.edit", { area: computeAreaName(area) })}
+        data-area-id=${areaId}
+        .ariaPressed=${String(this._editingArea === areaId)}
+        @click=${this._editArea}
+      >
+        ${this.hass.localize("ui.dialogs.more_info_control.vacuum.room_settings.settings")}
+      </ha-button>
+    </div>`;
   }
 
   protected render() {
@@ -217,7 +302,9 @@ export class HaMoreInfoViewVacuumCleanAreas extends LitElement {
             <p>
               ${this.hass.localize(
                 this.hass.user?.is_admin
-                  ? "ui.dialogs.more_info_control.vacuum.no_areas_text"
+                  ? this._supportsAreaCleaning
+                    ? "ui.dialogs.more_info_control.vacuum.no_areas_text"
+                    : "ui.dialogs.more_info_control.vacuum.room_settings.no_areas"
                   : "ui.dialogs.more_info_control.vacuum.no_areas_text_non_admin"
               )}
             </p>
@@ -252,28 +339,58 @@ export class HaMoreInfoViewVacuumCleanAreas extends LitElement {
         ${sections.map((section) =>
           this._renderSection(section, showFloorLabels)
         )}
-        <p class="hint">
-          ${this.hass.localize(
-            "ui.dialogs.more_info_control.vacuum.clean_areas_order_hint"
-          )}
-        </p>
+        ${
+          this._editingArea
+            ? html`<ha-vacuum-room-settings
+                tabindex="-1"
+                role="region"
+                aria-label=${this.hass.localize(
+                  "ui.dialogs.more_info_control.vacuum.room_settings.edit",
+                  {
+                    area: this.hass.areas[this._editingArea]
+                      ? computeAreaName(this.hass.areas[this._editingArea])
+                      : this._editingArea,
+                  }
+                )}
+                .callWS=${this.hass.callWS}
+                .localize=${this.hass.localize}
+                .entityId=${this.params.entityId}
+                .areaId=${this._editingArea}
+                .segmentIds=${this._areaMapping[this._editingArea]}
+                .reloadMapping=${this._reloadMapping}
+              ></ha-vacuum-room-settings>`
+            : nothing
+        }
+        ${
+          this._supportsAreaCleaning
+            ? html`<p class="hint">
+                ${this.hass.localize(
+                  "ui.dialogs.more_info_control.vacuum.clean_areas_order_hint"
+                )}
+              </p>`
+            : nothing
+        }
       </div>
 
-      <div class="footer">
-        <ha-button
-          @click=${this._startCleaning}
-          .disabled=${this._selectedAreaIds.length === 0 || this._submitting}
-        >
-          ${this.hass.localize(
-            "ui.dialogs.more_info_control.vacuum.start_cleaning_areas"
-          )}
-          ${
-            this._selectedAreaIds.length > 0
-              ? ` (${this._selectedAreaIds.length})`
-              : nothing
-          }
-        </ha-button>
-      </div>
+      ${
+        this._supportsAreaCleaning
+          ? html`<div class="footer">
+              <ha-button
+                @click=${this._startCleaning}
+                .disabled=${this._savingRoomSettings || this._selectedAreaIds.length === 0 || this._submitting}
+              >
+                ${this.hass.localize(
+                  "ui.dialogs.more_info_control.vacuum.start_cleaning_areas"
+                )}
+                ${
+                  this._selectedAreaIds.length > 0
+                    ? ` (${this._selectedAreaIds.length})`
+                    : nothing
+                }
+              </ha-button>
+            </div>`
+          : nothing
+      }
     `;
   }
 
@@ -363,7 +480,6 @@ export class HaMoreInfoViewVacuumCleanAreas extends LitElement {
       border-radius: var(--ha-card-border-radius, var(--ha-border-radius-lg));
       background: var(--card-background-color, #fff);
       border: 1px solid var(--divider-color);
-      cursor: pointer;
       user-select: none;
       -webkit-tap-highlight-color: transparent;
       overflow: hidden;
@@ -384,7 +500,11 @@ export class HaMoreInfoViewVacuumCleanAreas extends LitElement {
         opacity 180ms ease-in-out;
     }
 
-    .area-card:hover::before {
+    .area-card.selectable {
+      cursor: pointer;
+    }
+
+    .area-card.selectable:hover::before {
       background-color: var(--divider-color);
     }
 

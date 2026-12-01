@@ -1,3 +1,4 @@
+import type { ContextType } from "@lit/context";
 import {
   mdiFan,
   mdiHomeImportOutline,
@@ -31,6 +32,7 @@ import {
   formattersContext,
   internationalizationContext,
   statesContext,
+  configContext,
 } from "../../../data/context";
 import { UNAVAILABLE } from "../../../data/entity/entity";
 import type { EntityRegistryDisplayEntry } from "../../../data/entity/entity_registry";
@@ -80,6 +82,10 @@ class MoreInfoVacuum extends LitElement {
   @state()
   @consume({ context: entitiesContext, subscribe: true })
   private _entities!: HomeAssistant["entities"];
+
+  @state()
+  @consume({ context: configContext, subscribe: true })
+  private _config?: ContextType<typeof configContext>;
 
   @property({ attribute: false }) public stateObj?: VacuumEntity;
 
@@ -209,7 +215,8 @@ class MoreInfoVacuum extends LitElement {
     showVacuumCleanAreasView(
       this,
       this._i18n.localize,
-      this.stateObj!.entity_id
+      this.stateObj!.entity_id,
+      supportsFeature(this.stateObj!, VacuumEntityFeature.CLEAN_AREA)
     );
   }
 
@@ -312,6 +319,9 @@ class MoreInfoVacuum extends LitElement {
       stateObj,
       VacuumEntityFeature.CLEAN_AREA
     );
+    const supportsRoomSettings =
+      this._config?.user?.is_admin &&
+      supportsFeature(stateObj, VacuumEntityFeature.ROOM_SETTINGS);
     const supportsFanSpeed = supportsFeature(
       stateObj,
       VacuumEntityFeature.FAN_SPEED
@@ -431,7 +441,8 @@ class MoreInfoVacuum extends LitElement {
 
       ${
         (supportsFanSpeed && stateObj.attributes.fan_speed_list) ||
-        supportsCleanArea
+        supportsCleanArea ||
+        supportsRoomSettings
           ? html`
               <ha-more-info-control-select-container>
                 ${
@@ -466,7 +477,7 @@ class MoreInfoVacuum extends LitElement {
                     : nothing
                 }
                 ${
-                  supportsCleanArea
+                  supportsCleanArea || supportsRoomSettings
                     ? html`
                         <button
                           class="clean-areas-button"
@@ -479,14 +490,20 @@ class MoreInfoVacuum extends LitElement {
                           <div class="content">
                             <p class="label">
                               ${this._i18n.localize(
-                                "ui.dialogs.more_info_control.vacuum.cleaning"
+                                supportsCleanArea
+                                  ? "ui.dialogs.more_info_control.vacuum.cleaning"
+                                  : "ui.dialogs.more_info_control.vacuum.room_settings.settings"
                               )}
                             </p>
-                            <p class="value">
-                              ${this._i18n.localize(
-                                "ui.dialogs.more_info_control.vacuum.by_area"
-                              )}
-                            </p>
+                            ${
+                              supportsCleanArea
+                                ? html`<p class="value">
+                                    ${this._i18n.localize(
+                                      "ui.dialogs.more_info_control.vacuum.by_area"
+                                    )}
+                                  </p>`
+                                : nothing
+                            }
                           </div>
                           <div class="icon">
                             <ha-icon-next></ha-icon-next>
